@@ -357,7 +357,7 @@
     { n: '케르베로스',       lv: 75, loc: '타르타로스 5계 심판', type: 'weekly', wd: 6, hour: 21 },
     { n: '침공 보스',        lv: 40, loc: '테살리아',          type: 'weekly', wds: [1, 4], hour: 21 },
     // 아래는 모두 고정 시간 젠 — 컷을 칠 일이 없다
-    { n: '심연의 틈',        lv: 0,  loc: '테살리아',          type: 'daily', times: ['00:00', '12:00', '18:00'], lead: false },
+    { n: '심연의 틈',        lv: 0,  loc: '테살리아',          type: 'daily', times: ['12:00', '19:00', '23:00'], lead: false },
     { n: '크리소파고스',     lv: 35, loc: '테살리아 평원',     type: 'daily', times: ['07:21:35', '15:21:35', '23:21:35'] },
     { n: '아모르포스',       lv: 35, loc: '침식된 경작지',     type: 'daily', times: ['07:21:35', '15:21:35', '23:21:35'] },
     { n: '이오칸토스',       lv: 45, loc: '아르보리아스 폐허', type: 'daily', times: ['11:26:35', '23:26:35'] },
@@ -1215,7 +1215,7 @@
   function capWorker(onProgress) {
     if (cap.worker) return Promise.resolve(cap.worker);
     var p = (typeof Tesseract !== 'undefined') ? Promise.resolve()
-          : loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
+          : loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
     return p.then(function () {
       return Tesseract.createWorker(['kor', 'eng'], 1, {
         logger: function (m) {
@@ -1384,16 +1384,32 @@
     }
     return hit / a.length;
   }
+  // 한쪽 이름이 다른 쪽에 통째로 들어 있으면 (아모르포스 ⊂ 봉인된 아모르포스)
+  // 둘 다 만점이 나와 2등과의 차이가 0이 되고, 제대로 읽은 이름이 통째로 버려진다.
+  function nameKin(a, b) {
+    var x = a.replace(/\s/g, ''), y = b.replace(/\s/g, '');
+    return x.indexOf(y) >= 0 || y.indexOf(x) >= 0;
+  }
   function matchName(txt) {
     var t = String(txt).replace(/.*?[Ll]\s*[vV]\s*[.,]?\s*\d+/, '');   // 앞의 Lv.NN 을 떼어낸다
-    var best = null, top = 0, second = 0;
+    var all = [];
     state.bosses.forEach(function (b) {
       if (!b.times) return;
-      var s = Math.max(nameScore(b.n, t), nameScore(b.n, txt));
-      if (s > top) { second = top; top = s; best = b.n; }
-      else if (s > second) second = s;
+      all.push({ n: b.n, s: Math.max(nameScore(b.n, t), nameScore(b.n, txt)) });
     });
-    return { name: best, score: top, margin: top - second };
+    if (!all.length) return { name: null, score: 0, margin: 0 };
+    // 점수가 같으면 긴 쪽(= 더 구체적인 이름)을 쓴다
+    all.sort(function (x, y) {
+      if (y.s !== x.s) return y.s - x.s;
+      return y.n.replace(/\s/g, '').length - x.n.replace(/\s/g, '').length;
+    });
+    // 2등은 이름이 겹치지 않는 보스 중에서 고른다
+    var best = all[0], second = 0;
+    for (var i = 1; i < all.length; i++) {
+      if (nameKin(best.n, all[i].n)) continue;
+      second = all[i].s; break;
+    }
+    return { name: best.n, score: best.s, margin: best.s - second };
   }
 
   // 제목은 작고 배경이 어지러워 한 번에 잘 안 읽힌다. 배율과 자리를 조금씩 달리해
