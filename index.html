@@ -1136,7 +1136,7 @@
   // 현황판 카드 한 장씩 잘라서 "N시간 M분 후 출현" 글자만 인식한다.
   // 화면 전체를 통째로 인식시키면 게임 배경 때문에 거의 읽지 못한다.
   var CAPKEY = 'zeus-boss-clock-cap-v1';
-  var cap = { stream: null, video: null, box: null, cols: 3, rows: 2, map: [],
+  var cap = { stream: null, video: null, box: null, cols: 3, rows: 3, map: [],
               worker: null, busy: false, note: '' };
 
   // 보스 목록이 바뀌면 칸별 보스 지정은 무효로 돌린다.
@@ -1148,14 +1148,14 @@
   function capLoad() {
     try {
       var r = JSON.parse(localStorage.getItem(CAPKEY));
-      if (r && r.box) {
-        cap.box = r.box; cap.cols = r.cols || 3; cap.rows = r.rows || 2;
+      if (r && r.box && r.v === 2) {
+        cap.box = r.box; cap.cols = r.cols || 3; cap.rows = r.rows || 3;
         cap.map = (r.sig === capSig()) ? (r.map || []) : [];
       }
     } catch (e) { /* 저장 불가 환경 */ }
   }
   function capSave() {
-    try { localStorage.setItem(CAPKEY, JSON.stringify({ box: cap.box, cols: cap.cols, rows: cap.rows, map: cap.map, sig: capSig() })); }
+    try { localStorage.setItem(CAPKEY, JSON.stringify({ v: 2, box: cap.box, cols: cap.cols, rows: cap.rows, map: cap.map, sig: capSig() })); }
     catch (e) { /* 저장 불가 환경 */ }
   }
 
@@ -1303,8 +1303,8 @@
     return next();
   }
   // 카드 안에서 글자가 있는 자리 (카드 높이에 대한 비율로 잡아 창 크기가 바뀌어도 따라간다)
-  function capCell(box, c, r) {
-    var cw = box.w / cap.cols, ch = box.h / cap.rows;
+  function capCell(box, c, r, rows) {
+    var cw = box.w / cap.cols, ch = box.h / (rows || cap.rows);
     return { x: box.x + c * cw, y: box.y + r * ch, w: cw, h: ch };
   }
   function capTimeRect(cell) { return { x: cell.x, y: cell.y + cell.h * 0.868 - 18, w: cell.w * 0.76, h: 36 }; }
@@ -1315,11 +1315,66 @@
 
   // 게임이 현황판을 창 가운데에 같은 비율로 띄우므로, 창 크기와 상관없이
   // 이 비율이면 대개 카드가 들어온다. 어긋나면 아래에서 조금씩 밀어가며 찾는다.
-  var CAP_GUESS = { x: 0.2904, y: 0.2497, w: 0.5415, h: 0.3745 };
+  var CAP_GUESS = { x: 0.2904, y: 0.2615, w: 0.5415, h: 0.5558 };
   function capShift(b, dx, dy, s) {
     var cx = b.x + b.w / 2, cy = b.y + b.h / 2, w = b.w * s, h = b.h * s;
     return { x: cx - w / 2 + dx, y: cy - h / 2 + dy, w: w, h: h };
   }
+  // 카드의 제목줄과 남은시간줄은 밝고, 카드 사이는 어둡다.
+  // 세로 밝기 단면에서 그 밝은 띠가 일정한 간격으로 되풀이되는 자리를 찾으면
+  // 글자를 읽어보지 않고도 격자를 알아낼 수 있다. 창 크기가 바뀌어도 따라간다.
+  function capRowProfile(frame, x0, x1, y0, y1) {
+    var g = frame.getContext('2d'), W = x1 - x0;
+    var d = g.getImageData(x0, y0, W, y1 - y0).data, out = [];
+    for (var y = 0; y < y1 - y0; y++) {
+      var mx = 0;
+      for (var x = 0; x < W; x += 2) {          // 2픽셀씩 건너뛰어도 충분하다
+        var i = (y * W + x) * 4;
+        var v = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+        if (v > mx) mx = v;
+      }
+      out.push(mx);
+    }
+    return out;
+  }
+  // 칸 높이에서 제목줄과 남은시간줄이 차지하는 구간
+  var CAP_TITLE = [0.03, 0.12], CAP_TIME = [0.77, 0.89];
+  function capBandScore(prof, base, h, a, b) {
+    var i0 = Math.round(base + h * a), i1 = Math.round(base + h * b), sum = 0, cnt = 0;
+    if (i0 < 0 || i1 >= prof.length) return -1;
+    for (var i = i0; i <= i1; i++) { sum += prof[i]; cnt++; }
+    return cnt ? sum / cnt : -1;
+  }
+  function capDetectGrid(frame) {
+    var x0 = Math.round(CAP_GUESS.x * frame.width), x1 = Math.round((CAP_GUESS.x + CAP_GUESS.w) * frame.width);
+    var ya = Math.round(frame.height * 0.12), yb = Math.round(frame.height * 0.97);
+    if (x1 <= x0 || yb <= ya) return null;
+    var prof;
+    try { prof = capRowProfile(frame, x0, x1, ya, yb); } catch (e) { return null; }
+    var mn = Infinity, mx = -Infinity;
+    for (var i = 0; i < prof.length; i++) { if (prof[i] < mn) mn = prof[i]; if (prof[i] > mx) mx = prof[i]; }
+    var th = mn + (mx - mn) * 0.62;
+    var hmin = Math.round(frame.height * 0.12), hmax = Math.round(frame.height * 0.26), best = null;
+    for (var h = hmin; h <= hmax; h++) {
+      for (var y = 0; y + 2 * h < prof.length; y++) {
+        var rows = 0, sum = 0;
+        while (y + (rows + 1) * h <= prof.length && rows < 5) {
+          var base = y + rows * h;
+          var a = capBandScore(prof, base, h, CAP_TITLE[0], CAP_TITLE[1]);
+          var b = capBandScore(prof, base, h, CAP_TIME[0], CAP_TIME[1]);
+          if (a < th || b < th) break;
+          sum += a + b; rows++;
+        }
+        if (rows >= 2 && (!best || rows > best.rows || (rows === best.rows && sum > best.sum)))
+          best = { y: y + ya, h: h, rows: rows, sum: sum };
+      }
+    }
+    if (!best) return null;
+    return { rows: best.rows,
+             box: { x: CAP_GUESS.x, y: best.y / frame.height,
+                    w: CAP_GUESS.w, h: best.rows * best.h / frame.height } };
+  }
+
   function capCandidates() {
     var list = [];
     if (cap.box) list.push(cap.box);
@@ -1338,11 +1393,12 @@
   // 후보 영역에서 첫 칸이 읽히면 맞는 자리로 본다
   // 한 칸만 읽혀도 맞는 자리로 보면, 조금 어긋난 자리를 잡아 앞자리가 잘린다.
   // 몇 칸이나 읽히는지 세어서 가장 많이 읽히는 자리를 쓴다.
-  function capProbe(worker, frame, box) {
-    var abs = capAbsOf(box, frame), n = Math.min(3, cap.cols * cap.rows), i = 0, got = 0;
+  function capProbe(worker, frame, box, rows) {
+    var rr = rows || cap.rows;
+    var abs = capAbsOf(box, frame), n = Math.min(3, rr), i = 0, got = 0;
     function step() {
       if (i >= n) return Promise.resolve(got);
-      var c = capCell(abs, i % cap.cols, Math.floor(i / cap.cols));
+      var c = capCell(abs, 0, i, rr);           // 줄마다 첫 칸 — 간격이 어긋나면 아래 줄부터 안 읽힌다
       i++;
       return capReadOne(worker, frame, capTimeRect(c), CAP_TRIES.slice(0, 2), c.w).then(function (r) {
         if (r.sec != null) got++;
@@ -1356,6 +1412,23 @@
     var frame = capFrame();
     if (!frame) return Promise.reject(new Error('캡쳐 화면이 없습니다'));
     return capWorker(onProgress).then(function (worker) {
+      // 밝기로 격자를 먼저 재 본다. 글자를 읽지 않으니 거의 공짜다.
+      var found = capDetectGrid(frame);
+      return (found ? capProbe(worker, frame, found.box, found.rows) : Promise.resolve(0))
+        .then(function (hit) {
+          // 줄마다 한 칸씩 읽어 봐서 두 줄 넘게 읽히면 간격이 맞는 것이다
+          if (found && hit >= Math.min(2, found.rows)) {
+            cap.box = found.box; cap.rows = found.rows; capSave();
+            return true;
+          }
+          return capScan(worker, frame, onProgress);
+        });
+    });
+  }
+
+  // 밝기로 못 찾으면 예전처럼 어림짐작 자리들을 하나씩 읽어 본다
+  function capScan(worker, frame, onProgress) {
+    return Promise.resolve().then(function () {
       var list = capCandidates(), k = 0, best = null, bestN = 0;
       function step() {
         if (k >= list.length || bestN >= 3) {
